@@ -50,6 +50,9 @@
   .status{display:flex;gap:8px;flex-wrap:wrap;font-size:.85rem;margin-top:10px} .status a{color:var(--pri2)}
   footer{max-width:880px;margin:0 auto 30px;padding:0 16px;color:var(--mut);font-size:.8rem}
   .hide{display:none!important}
+  .res .top{display:flex;align-items:center;gap:12px} .res .info{flex:1;min-width:0} .res .nm{font-weight:700;color:var(--pri2);word-break:break-all}
+  .dl{flex:none;width:44px;height:44px;border-radius:50%;border:0;background:var(--okbg);color:var(--ok);cursor:pointer;display:grid;place-items:center;transition:.15s}
+  .dl:hover{background:#cdeedb;transform:translateY(1px)} .dl:focus-visible{outline:3px solid #9cc6f0;outline-offset:2px} .dl svg{width:24px;height:24px}
   .rv{margin-top:14px} .rv h3{margin:0 0 4px;font-size:1rem} .rv .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px;max-height:60vh}
   .rv table{border-collapse:collapse;font-size:.78rem;min-width:2000px} .rv th{position:sticky;top:0;background:#eaf1fb;color:var(--pri2);text-align:left;padding:6px;border-bottom:1px solid var(--line);z-index:1}
   .rv td{border-bottom:1px solid var(--line);padding:3px 4px;vertical-align:middle} .rv tr.bad td{background:var(--warnbg)}
@@ -70,7 +73,6 @@
       <div><label for="tahun">Tahun</label><select id="tahun"></select></div>
       <div><label for="bulan">Bulan</label><select id="bulan"></select></div>
     </div>
-    <div class="hint">Nama file hasil mengikuti periode ini, contoh <code id="exBbm"></code> dan <code id="exSppd"></code>.</div>
     <div class="status" id="cfgStatus"></div>
   </section>
 
@@ -772,8 +774,6 @@ const period = () => ({ bulan: +$('bulan').value, tahun: +$('tahun').value });
   const now = new Date(), ref = new Date(now.getFullYear(), now.getMonth() - 1, 1); // default: bulan lalu
   for (let y = now.getFullYear() - 3; y <= now.getFullYear() + 1; y++) $('tahun').add(new Option(y, y, false, y === ref.getFullYear()));
   MONTHS.forEach((m, i) => $('bulan').add(new Option(m, i + 1, false, i === ref.getMonth())));
-  const upd = () => { const p = period(); $('exBbm').textContent = `Rekap_Eviden_BBM_UL_Gorontalo_${MONTHS[p.bulan - 1]}_${p.tahun}.xlsx`; $('exSppd').textContent = `Rekap_SPPD_${MONTHS[p.bulan - 1]}_${p.tahun}.xlsx`; };
-  $('tahun').onchange = $('bulan').onchange = upd; upd();
 })();
 
 /* ---------- log & catatan ---------- */
@@ -894,11 +894,19 @@ async function pump() {
 async function saveResult(kind, name, bytes) {
   const { sessionUrl } = await gs('startUpload', { target: 'out-' + kind, name, mime: XLSX_MIME, size: bytes.length });
   const r = await putChunks(sessionUrl, bytes.length, async (a, b) => LT.xl.u8ToB64(bytes.subarray(a, b)));
-  return gs('finalizeResult', 'out-' + kind, name, r.id);
+  const info = await gs('finalizeResult', 'out-' + kind, name, r.id);
+  return { name: info.name || name, bytes };   // tautan Drive sengaja tidak dipakai; file diunduh langsung dari browser
+}
+function downloadBytes(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: XLSX_MIME }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 function addResult(info, meta) {
   const d = document.createElement('div'); d.className = 'res';
-  d.innerHTML = `<a href="${esc(info.url)}" target="_blank" rel="noopener">${esc(info.name)}</a><div class="m">${meta}</div>`; $('results').appendChild(d); return d;
+  d.innerHTML = `<div class="top"><div class="info"><div class="nm">${esc(info.name)}</div><div class="m">${meta}</div></div><button type="button" class="dl" title="Download ${esc(info.name)}" aria-label="Download ${esc(info.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg></button></div>`;
+  d.querySelector('.dl').onclick = () => downloadBytes(info.name, info.bytes);
+  $('results').appendChild(d); return d;
 }
 
 /* ---------- konversi BBM ---------- */
@@ -1167,10 +1175,10 @@ $('btnConvert').onclick = async () => {
 
 /* ---------- konfigurasi ---------- */
 function loadCfg() {
-  $('cfgStatus').innerHTML = '<span class="chip">Menghubungkan...</span>';
+  $('cfgStatus').innerHTML = '';
   return gs('getConfig').then(c => {
     S.cfg = c;
-    $('cfgStatus').innerHTML = `<span class="chip ok">Terhubung, folder Drive siap</span> <a href="${esc(c.bbmUrl)}" target="_blank" rel="noopener">folder BBM</a> <a href="${esc(c.sppdUrl)}" target="_blank" rel="noopener">folder SPPD</a> ` + '<span class="chip ok">Pembaca SPPD aktif (di browser, tanpa API key)</span>';
+    $('cfgStatus').innerHTML = '';
   }).catch(e => { S.cfg = null; $('cfgStatus').innerHTML = `<span class="chip err">${esc(e.message)}</span>`; });
 }
 loadCfg();
