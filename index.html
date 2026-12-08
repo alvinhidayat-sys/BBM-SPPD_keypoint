@@ -50,6 +50,11 @@
   .status{display:flex;gap:8px;flex-wrap:wrap;font-size:.85rem;margin-top:10px} .status a{color:var(--pri2)}
   footer{max-width:880px;margin:0 auto 30px;padding:0 16px;color:var(--mut);font-size:.8rem}
   .hide{display:none!important}
+  .rv{margin-top:14px} .rv h3{margin:0 0 4px;font-size:1rem} .rv .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px;max-height:60vh}
+  .rv table{border-collapse:collapse;font-size:.78rem;min-width:2000px} .rv th{position:sticky;top:0;background:#eaf1fb;color:var(--pri2);text-align:left;padding:6px;border-bottom:1px solid var(--line);z-index:1}
+  .rv td{border-bottom:1px solid var(--line);padding:3px 4px;vertical-align:middle} .rv tr.bad td{background:var(--warnbg)}
+  .rv input[type=text],.rv input[type=date]{padding:4px 6px;border-radius:6px;font-size:.78rem;width:100%} .rv input.num{text-align:right;width:92px}
+  .rv .wn{color:var(--warn);font-size:.74rem;min-width:200px} .rv .btns{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -97,6 +102,7 @@
     <div class="hint" id="convHint">Upload minimal satu berkas dulu. Tombol aktif setelah upload berhasil.</div>
     <pre id="log" aria-live="polite"></pre>
     <div id="notes"></div>
+    <div id="review"></div>
     <div class="results" id="results"></div>
   </section>
 </main>
@@ -573,8 +579,7 @@
         if (out.length) txt += ' Kwitansi bertanggal di luar rentang perjalanan (tidak dihitung): ' + out.join('; ') + '.';
         notes.push(txt);
       };
-      cmp('penginapan', pen, 'penginapan', penNotes);
-      cmp('angkutan', ang, 'transportasi', angNotes);
+      if (recs.length) { cmp('penginapan', pen, 'penginapan', penNotes); cmp('angkutan', ang, 'transportasi', angNotes); }
       return {
         names: t.members.map(m => m.nama), start: t.start, end: t.end,
         lama: Math.round((ts(t.end) - ts(t.start)) / 86400000),
@@ -743,14 +748,24 @@ const $ = id => document.getElementById(id);
 const MONTHS = LT.xl.MONTHS, CHUNK = 3 * 1024 * 1024; // 3 MB = kelipatan 256 KB
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const UNITS = LT.sppd.UNIT_ORDER;
+const MAX_PDF_PAGES = 100;   // batas halaman per file PDF SPPD (dibaca bertahap, 6 halaman per permintaan)
 const S = { menu: 'BBM', files: { BBM: [], SPPD: [] }, cfg: null, busy: false, seq: 1 };
-const API_URL = localStorage.getItem('lt_api') || 'https://script.google.com/macros/s/AKfycbxj_6nMVMfklMTATo5z7Lur1534yqjPSG_6L4sU2ZlV7J-NNE4dd55wsetDx_yc3gJxcg/exec';
-const getTok = () => localStorage.getItem('lt_token') || '';
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
+const IN_GAS = !!(window.google && google.script && google.script.run);   // true bila halaman dibuka dari alamat Apps Script (/exec)
+const API_URL = store.get('lt_api') || 'https://script.google.com/macros/s/AKfycbxj_6nMVMfklMTATo5z7Lur1534yqjPSG_6L4sU2ZlV7J-NNE4dd55wsetDx_yc3gJxcg/exec';
+const DEFAULT_TOKEN = 'zfTZFdJudr5Rj-lLKPZEG1bqIbW6WzHE';   // kode akses bawaan (sama dengan TOKEN_AWAL di Code.gs). Kosongkan '' agar pengguna wajib mengetik sendiri.
+const getTok = () => store.get('lt_token') || DEFAULT_TOKEN;
+const showTok = () => { const tr = $('tok').closest('.row'); if (tr) tr.classList.remove('hide'); };
 const gs = async (fn, ...args) => {
+  if (IN_GAS) {   // mode langsung di Apps Script: tanpa kode akses, dilindungi login Google
+    return new Promise((resolve, reject) => {
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error((e && e.message) || String(e)))) [fn](...args);
+    });
+  }
   const token = getTok(); if (!token) throw new Error('Isi Kode akses dulu, lalu klik Simpan.');
   let r; try { r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ fn, args, token }) }); } catch (e) { throw new Error('Tidak bisa menghubungi Apps Script. Cek URL deployment, akses "Anyone", dan koneksi internet.'); }
   let j; try { j = await r.json(); } catch (e) { throw new Error('Balasan server bukan JSON. Pastikan deployment memakai versi terbaru dan akses diatur "Anyone".'); }
-  if (!j.ok) { if (/Token|akses/i.test(j.error)) localStorage.removeItem('lt_token'); throw new Error(j.error); }
+  if (!j.ok) { if (/Token|akses/i.test(j.error)) { store.del('lt_token'); showTok(); } throw new Error(j.error); }
   return j.data;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -927,59 +942,216 @@ async function convertBbm(item) {
   if (!made) throw new Error('Tidak ada file yang dibuat.');
 }
 
-/* ---------- konversi SPPD ---------- */
-function fnv(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i += 7) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36) + s.length.toString(36); }
-async function renderPage(pdf, n) {
-  const page = await pdf.getPage(n), v1 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.min(2.2, 1100 / v1.width) });
-  const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
-  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
-  await page.render({ canvasContext: ctx, viewport: vp }).promise;
-  const url = cv.toDataURL('image/jpeg', 0.72); let text = '';
-  try { const tc = await page.getTextContent(); text = tc.items.map(i => i.str).join(' ').replace(/\s+/g, ' ').trim(); } catch (e) {}
-  if (page.cleanup) page.cleanup();
-  return { n, img: url.split(',')[1], text: text.length > 40 ? text : '', hash: fnv(url) };
+/* ---------- konversi SPPD (dibaca di browser, tanpa API key) ---------- */
+const MONTH_ID = { JAN: 1, JANUARI: 1, FEB: 2, FEBRUARI: 2, PEB: 2, MAR: 3, MARET: 3, APR: 4, APRIL: 4, MEI: 5, MAY: 5, JUN: 6, JUNI: 6, JUL: 7, JULI: 7, AGU: 8, AGT: 8, AGS: 8, AGUSTUS: 8, AUG: 8, SEP: 9, SEPT: 9, SEPTEMBER: 9, OKT: 10, OKTOBER: 10, OCT: 10, NOV: 11, NOVEMBER: 11, NOP: 11, DES: 12, DESEMBER: 12, DEC: 12 };
+const U = s => String(s || '').toUpperCase();
+function parseDate(s) {
+  s = String(s || '');
+  let m = s.match(/(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{2,4})/);
+  if (m) { let d = +m[1], mo = +m[2], y = +m[3]; if (y < 100) y += 2000; if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return `${y}-${pad(mo)}-${pad(d)}`; }
+  m = s.match(/(\d{1,2})[\s\-\/.]*([A-Za-z]{3,9})[\s\-\/.,]*(\d{2,4})/);
+  if (m) { const mo = MONTH_ID[m[2].toUpperCase()]; if (mo) { let y = +m[3]; if (y < 100) y += 2000; return `${y}-${pad(mo)}-${pad(+m[1])}`; } }
+  return '';
 }
-async function pool(tasks, size) { const out = new Array(tasks.length); let i = 0; await Promise.all(Array.from({ length: Math.min(size, tasks.length) }, async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k](); } })); return out; }
+function amountsIn(s) {
+  const out = [];
+  String(s || '').replace(/\d{1,2}\s*[\/\-.]\s*\d{1,2}\s*[\/\-.]\s*\d{2,4}/g, ' ').replace(/(\d{1,3}(?:[.,]\d{3})+|\d{4,})(?:[.,]-|,00)?/g, (_, n) => { out.push(parseInt(n.replace(/[.,]/g, ''), 10)); return _; });
+  return out;
+}
+/* baris teks dari lapisan teks PDF (dikelompokkan menurut posisi vertikal) */
+async function textLines(page) {
+  const tc = await page.getTextContent();
+  const items = tc.items.filter(i => i.str && i.str.trim() !== '').map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || 0 }));
+  const rows = [];
+  items.forEach(it => { const r = rows.find(r => Math.abs(r.y - it.y) <= 3); if (r) r.items.push(it); else rows.push({ y: it.y, items: [it] }); });
+  rows.sort((a, b) => b.y - a.y);
+  return rows.map(r => { r.items.sort((a, b) => a.x - b.x); let out = '', prev = null; r.items.forEach(it => { if (prev !== null) out += (it.x - prev > 12 ? '   ' : ' '); out += it.s.trim(); prev = it.x + it.w; }); return out; }).filter(Boolean);
+}
+/* OCR (Tesseract.js) hanya untuk halaman scan yang tidak punya lapisan teks */
+let ocrWorker = null;
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Gagal memuat ' + src + ' (cek koneksi internet).')); document.head.appendChild(s); });
+async function getOcr() {
+  if (ocrWorker) return ocrWorker;
+  if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  ocrWorker = await Tesseract.createWorker('ind+eng');
+  return ocrWorker;
+}
+async function ocrCanvas(cv) { const w = await getOcr(); const r = await w.recognize(cv); return r.data.text.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean); }
+
+/* ---- pola formulir "LAPORAN PERJALANAN DINAS & PERMOHONAN RESTITUSI" ---- */
+const PFX = '^[\\W\\d]{0,6}(?:[A-Z]\\s*[.)]\\s*)?[\\W\\d]{0,4}';
+const FL = {
+  nomor_sppd: 'NO(?:MOR|\\.)?\\s*(?:SPPD|SPD|SURAT\\s*PERINTAH)',
+  nama: 'NAMA(?:\\s*(?:PEGAWAI|PELAKSANA|PETUGAS|LENGKAP))?(?!\\s*(?:BANK|REKENING|ATASAN))',
+  tempat_berangkat: '(?:TEMPAT\\s*)?BERANGKAT(?:\\s*DARI)?',
+  tempat_tujuan: '(?:TEMPAT\\s*)?TUJUAN(?!\\s*PERJALANAN)',
+  tgl_berangkat: '(?:TANGGAL|TGL\\.?)\\s*BERANGKAT',
+  tgl_kembali: '(?:TANGGAL|TGL\\.?)\\s*(?:KEMBALI|TIBA|PULANG)',
+  maksud: 'MAKSUD(?:\\s*PERJALANAN)?(?:\\s*DINAS)?',
+  konsumsi: '(?:KONSUMSI|UANG\\s*MAKAN)',
+  cuci_pakaian: 'CUCI',
+  transport_lokal: 'TRANSPORT(?:ASI)?\\s*LOKAL',
+  jumlah_a: 'JUMLAH\\s*\\(?\\s*A\\s*\\)?',
+  tiket_pergi: 'TIKET\\s*PERGI',
+  tiket_pulang: 'TIKET\\s*PULANG',
+  penginapan: '(?:PENGINAPAN|HOTEL)',
+  jumlah_b: 'JUMLAH\\s*\\(?\\s*B\\s*\\)?',
+  total: 'TOTAL\\s*(?:BIAYA|\\(?\\s*A\\s*\\+\\s*B)'
+};
+const FRE = {}; Object.keys(FL).forEach(k => { FRE[k] = new RegExp(PFX + FL[k]); });
+const TEXT_KEYS = ['nomor_sppd', 'nama', 'tempat_berangkat', 'tempat_tujuan', 'maksud'];
+const MONEY_KEYS = ['konsumsi', 'cuci_pakaian', 'transport_lokal', 'jumlah_a', 'tiket_pergi', 'tiket_pulang', 'penginapan', 'jumlah_b', 'total'];
+const isLabelLine = l => Object.keys(FRE).some(k => FRE[k].test(U(l)));
+const isStopLine = l => isLabelLine(l) || /^\s*[A-Za-z]\s*[.)]\s+\S/.test(l) || /LUMPSUM|REIMBURSE|RINCIAN|BIAYA/.test(U(l));
+const afterLabel = (line, key) => { const m = U(line).match(FRE[key]); if (!m) return ''; return line.slice(m[0].length).replace(/^[\s:.\-–]+/, '').replace(/\s{3,}.*$/, m => m).trim(); };
+const FORM_HINT = [/TANGGAL\s*BERANGKAT/, /TEMPAT\s*TUJUAN/, /TIKET\s*PERGI/, /TIKET\s*PULANG/, /KONSUMSI/, /CUCI/, /TRANSPORT\s*LOKAL/, /PENGINAPAN/, /TOTAL\s*BIAYA/];
+function classify(lines) {
+  const t = U(lines.join('\n'));
+  if (/LAPORAN\s*PERJALANAN\s*DINAS|PERMOHONAN\s*RESTITUSI/.test(t)) return 'form';
+  if (FORM_HINT.filter(r => r.test(t)).length >= 4) return 'form';
+  return t.replace(/[^A-Z0-9]/g, '').length > 15 ? 'receipt' : 'other';
+}
+function parseForm(lines) {
+  const f = { nomor_sppd: '', nama: '', tempat_berangkat: '', tempat_tujuan: '', tgl_berangkat: '', tgl_kembali: '', maksud: '', konsumsi: 0, cuci_pakaian: 0, transport_lokal: 0, jumlah_a: 0, tiket_pergi: 0, tiket_pulang: 0, penginapan: 0, jumlah_b: 0, total: 0 };
+  const done = {};
+  lines.forEach((line, i) => {
+    const up = U(line);
+    TEXT_KEYS.forEach(k => {
+      if (done[k] || !FRE[k].test(up)) return;
+      let v = afterLabel(line, k);
+      if (!v && lines[i + 1] && !isLabelLine(lines[i + 1])) v = lines[i + 1].trim();
+      if (k === 'maksud') { for (let j = i + 1; j <= i + 3 && lines[j] && !isStopLine(lines[j]) && !/[:]/.test(lines[j]) && !/^[\d\s.,Rp-]+$/i.test(lines[j]); j++) if (U(lines[j]) !== U(v) && !v.includes(lines[j].trim())) v += ' ' + lines[j].trim(); }
+      if (k === 'nomor_sppd') v = v.replace(/\s{3,}.*$/, '');
+      if (v) { f[k] = v.replace(/\s+/g, ' ').trim(); done[k] = 1; }
+    });
+    ['tgl_berangkat', 'tgl_kembali'].forEach(k => {
+      if (done[k] || !FRE[k].test(up)) return;
+      const d = parseDate(afterLabel(line, k)) || parseDate(lines[i + 1] || '');
+      if (d) { f[k] = d; done[k] = 1; }
+    });
+    MONEY_KEYS.forEach(k => {
+      if (!FRE[k].test(up)) return;
+      if (k !== 'penginapan' && done[k]) return;
+      if (k === 'penginapan' && /TIKET/.test(up)) return;
+      let am = amountsIn(afterLabel(line, k) || line.replace(FRE[k], ''));
+      if (!am.length && lines[i + 1] && /^[\sRp.,\d-]+$/i.test(lines[i + 1])) am = amountsIn(lines[i + 1]);
+      const v = am.length ? am[am.length - 1] : 0;
+      if (k === 'penginapan') f[k] += v; else { f[k] = v; done[k] = 1; }
+    });
+  });
+  return f;
+}
+function formWarn(f) {
+  const w = [], n = k => +f[k] || 0;
+  if (!f.nama) w.push('Nama kosong');
+  if (!f.tgl_berangkat) w.push('Tanggal berangkat kosong');
+  if (!f.tempat_tujuan) w.push('Tujuan kosong');
+  if (f.tgl_berangkat && f.tgl_kembali && f.tgl_kembali < f.tgl_berangkat) w.push('Tanggal kembali sebelum berangkat');
+  const sa = n('konsumsi') + n('cuci_pakaian') + n('transport_lokal'), sb = n('tiket_pergi') + n('tiket_pulang') + n('penginapan');
+  if (n('jumlah_a') && sa && sa !== n('jumlah_a')) w.push(`Jumlah (A) ${rp(n('jumlah_a'))} tidak sama dengan rincian ${rp(sa)}`);
+  if (n('jumlah_b') && sb !== n('jumlah_b')) w.push(`Jumlah (B) ${rp(n('jumlah_b'))} tidak sama dengan rincian ${rp(sb)}`);
+  const A = n('jumlah_a') || sa, B = n('jumlah_b') || sb;
+  if (n('total') && n('total') !== A + B) w.push(`Total ${rp(n('total'))} tidak sama dengan A+B ${rp(A + B)}`);
+  if (!A && !B) w.push('Semua biaya 0');
+  return w;
+}
+
 async function readPdf(item, onStep) {
   if (!window.pdfjsLib) throw new Error('Pustaka pdf.js gagal dimuat (cek koneksi internet).');
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await item.file.arrayBuffer()) }).promise;
-  const total = pdf.numPages, B = 6, tasks = [], pages = new Array(total);
-  for (let a = 1; a <= total; a += B) tasks.push(async () => {
-    const batch = []; for (let n = a; n < Math.min(a + B, total + 1); n++) batch.push(await renderPage(pdf, n));
-    let res = null;
-    for (let t = 0; t < 3; t++) { try { res = await gs('extractSppd', { pages: batch.map(p => ({ n: p.n, img: p.img, text: p.text })) }); break; } catch (e) { if (t === 2) throw e; await sleep(3000 * (t + 1)); } }
-    const by = {}; (res.pages || []).forEach(p => { by[p.page] = p; });
-    batch.forEach(p => { const r = by[p.n] || {}; pages[p.n - 1] = { pageNo: p.n, type: r.type || 'other', form: r.form || null, receipts: r.receipts || [], hash: p.hash }; });
-    onStep(Math.min(a + B - 1, total), total);
-  });
-  await pool(tasks, 2);
+  const total = pdf.numPages;
+  if (total > MAX_PDF_PAGES) throw new Error(`${item.name}: ${total} halaman, melebihi batas ${MAX_PDF_PAGES} halaman per file. Pecah PDF menjadi beberapa file lalu upload ulang.`);
+  const pages = [];
+  try {
+    for (let n = 1; n <= total; n++) {
+      const page = await pdf.getPage(n);
+      let lines = await textLines(page), via = 'teks';
+      if (lines.join('').replace(/\s/g, '').length < 40) {   // halaman scan: tidak ada lapisan teks
+        const v1 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.min(3, 1700 / v1.width) });
+        const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+        const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        onStep(n, total, 'OCR');
+        lines = await ocrCanvas(cv); via = 'OCR'; cv.width = cv.height = 0;
+      }
+      const type = classify(lines);
+      pages.push({ pageNo: n, type, via, form: type === 'form' ? parseForm(lines) : null });
+      if (page.cleanup) page.cleanup();
+      onStep(n, total, via);
+    }
+  } finally { if (ocrWorker) { try { await ocrWorker.terminate(); } catch (e) {} ocrWorker = null; } }
   return pages;
 }
+
+/* ---- layar periksa & koreksi sebelum membuat Excel ---- */
+const RV_COLS = [['nomor_sppd', 'No SPPD', 't', 90], ['nama', 'Nama', 't', 150], ['tempat_berangkat', 'Berangkat dari', 't', 140], ['tempat_tujuan', 'Tujuan', 't', 170], ['tgl_berangkat', 'Berangkat', 'd', 128], ['tgl_kembali', 'Kembali', 'd', 128], ['maksud', 'Maksud perjalanan', 't', 220],
+  ['konsumsi', 'Konsumsi', 'n'], ['cuci_pakaian', 'Cuci pakaian', 'n'], ['transport_lokal', 'Transp. lokal', 'n'], ['jumlah_a', 'Jumlah (A)', 'n'], ['tiket_pergi', 'Tiket pergi', 'n'], ['tiket_pulang', 'Tiket pulang', 'n'], ['penginapan', 'Penginapan', 'n'], ['jumlah_b', 'Jumlah (B)', 'n'], ['total', 'Total (A+B)', 'n']];
+function reviewRows(rows) {
+  return new Promise((resolve, reject) => {
+    const box = $('review');
+    const head = '<tr><th>Pakai</th><th>Unit</th><th>File / Hal.</th><th>Bukti</th>' + RV_COLS.map(c => `<th>${c[1]}</th>`).join('') + '<th>Catatan pembacaan</th></tr>';
+    const body = rows.map((r, i) => {
+      const tds = RV_COLS.map(c => {
+        const v = r.form[c[0]], k = c[0];
+        if (c[2] === 'n') return `<td><input type="text" inputmode="numeric" class="num" data-i="${i}" data-k="${k}" value="${v ? esc(String(v)) : ''}"></td>`;
+        if (c[2] === 'd') return `<td><input type="date" data-i="${i}" data-k="${k}" value="${esc(v || '')}"></td>`;
+        return `<td style="min-width:${c[3]}px"><input type="text" data-i="${i}" data-k="${k}" value="${esc(v || '')}"></td>`;
+      }).join('');
+      return `<tr data-r="${i}"><td><input type="checkbox" data-use="${i}" checked></td><td>${esc(r.unit)}</td><td>${esc(r.file)}<br>hal. ${r.pageNo}</td><td>${r.bukti} hal.</td>${tds}<td class="wn" id="rvw${i}"></td></tr>`;
+    }).join('');
+    box.innerHTML = `<div class="rv"><h3>Periksa hasil baca (${rows.length} formulir)</h3><div class="hint">Pembacaan dilakukan di browser tanpa AI, jadi angka dan nama perlu dicek. Baris kuning punya catatan. Koreksi langsung di kolom, hilangkan centang untuk baris yang tidak dipakai, lalu klik Buat Excel.</div><div class="scroll"><table><thead>${head}</thead><tbody>${body}</tbody></table></div><div class="btns"><button class="btn" id="rvOk" type="button">Buat Excel dari data ini</button><button class="btn ghost" id="rvCancel" type="button">Batal</button></div></div>`;
+    const collect = () => rows.map((r, i) => {
+      const f = {}; RV_COLS.forEach(c => { const el = box.querySelector(`[data-i="${i}"][data-k="${c[0]}"]`); let v = el ? el.value.trim() : ''; if (c[2] === 'n') v = parseInt(String(v).replace(/[^\d]/g, ''), 10) || 0; f[c[0]] = v; });
+      return { f, use: box.querySelector(`[data-use="${i}"]`).checked };
+    });
+    const refresh = () => collect().forEach((x, i) => { const w = formWarn(x.f); $('rvw' + i).textContent = w.join('; '); box.querySelector(`tr[data-r="${i}"]`).classList.toggle('bad', w.length > 0); });
+    box.addEventListener('input', refresh); refresh();
+    $('rvOk').onclick = () => {
+      const c = collect(); box.innerHTML = '';
+      resolve(rows.map((r, i) => Object.assign({}, r, { use: c[i].use, form: Object.assign({}, c[i].f, { jumlah_a: c[i].f.jumlah_a || null, jumlah_b: c[i].f.jumlah_b || null }) })));
+    };
+    $('rvCancel').onclick = () => { box.innerHTML = ''; reject(new Error('Dibatalkan. File upload tetap tersimpan sementara dan bisa dikonversi lagi.')); };
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
+
 async function convertSppd(items) {
   const { bulan, tahun } = period();
-  const perUnit = new Map();
+  const rows = [];
   for (const it of items) {
-    log(`SPPD: membaca ${it.name} dengan Claude...`);
-    const pages = await readPdf(it, (a, n) => log(`  halaman ${a}/${n}`));
+    log(`SPPD: membaca ${it.name} di browser...`);
+    let lastLog = 0;
+    const pages = await readPdf(it, (n, t, via) => { if (via === 'OCR' || n === t || n - lastLog >= 10) { log(`  halaman ${n}/${t}${via === 'OCR' ? ' (OCR halaman scan, agak lama)' : ''}`); lastLog = n; } });
     const f = pages.filter(p => p.type === 'form').length, r = pages.filter(p => p.type === 'receipt').length;
     log(`  terbaca: ${f} formulir, ${r} halaman bukti`, 'o');
     if (!f) note('w', `<b>${esc(it.name)}</b>: tidak ada halaman formulir terdeteksi.`);
-    if (!perUnit.has(it.unit)) perUnit.set(it.unit, []);
-    perUnit.get(it.unit).push(...pages.map(p => Object.assign({}, p, { hash: it.id + ':' + p.hash })));
+    let cur = null;
+    pages.forEach(p => {
+      if (p.type === 'form') { cur = { unit: it.unit, file: it.name, id: it.id, pageNo: p.pageNo, form: p.form, bukti: 0, use: true }; rows.push(cur); }
+      else if (p.type === 'receipt' && cur) cur.bukti++;
+    });
   }
+  if (!rows.length) throw new Error('Tidak ada formulir SPPD yang terdeteksi dari berkas ini.');
+  log('SPPD: menunggu pemeriksaan data di layar...', 'w');
+  const edited = await reviewRows(rows);
+  const perUnit = new Map();
+  edited.filter(r => r.use).forEach(r => {
+    if (!perUnit.has(r.unit)) perUnit.set(r.unit, []);
+    perUnit.get(r.unit).push({ pageNo: r.pageNo, type: 'form', form: r.form, receipts: [], hash: r.id + ':' + r.pageNo });
+  });
   const names = Array.from(perUnit.keys()).sort((a, b) => { const ia = UNITS.indexOf(a), ib = UNITS.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); });
   const units = names.map(n => ({ name: n, trips: LT.sppd.groupUnit(perUnit.get(n), { bulan, tahun }) })).filter(u => u.trips.length);
-  if (!units.length) throw new Error('Tidak ada perjalanan dinas yang bisa direkap dari berkas ini.');
+  if (!units.length) throw new Error('Tidak ada perjalanan dinas yang bisa direkap (cek tanggal berangkat dan nama pada tabel).');
   log('SPPD: menyusun Excel rekap...');
   const out = await LT.sppd.build({ units, tpl: LT.xl.b64ToU8(TPL.sppd), bulan, tahun });
   const name = `Rekap_SPPD_${MONTHS[bulan - 1]}_${tahun}.xlsx`;
   log('SPPD: menyimpan ke Drive: ' + name);
   const info = await saveResult('SPPD', name, out.bytes);
   const d = addResult(info, `${out.trips} perjalanan, total ${rp(out.total)} (lumpsum ${rp(out.lump)}, penginapan ${rp(out.pen)}, angkutan ${rp(out.ang)}). Disimpan di folder SPPD.`);
-  if (out.komentar) note('w', `<b>${out.komentar} catatan (komentar sel)</b> ditambahkan pada rekap: selisih kwitansi vs formulir, penggabungan surat, dan koreksi salah ketik. Periksa sel yang bertanda komentar sebelum dipakai.`);
-  const rows = units.flatMap(u => u.trips.map(t => `<tr><td>${esc(u.name)}</td><td>${esc(t.names.join(', '))}</td><td>${esc(t.tanggal)}</td><td class="n">${rp(t.lump)}</td><td class="n">${rp(t.pen)}</td><td class="n">${rp(t.ang)}</td><td>${t.notes.date.length + t.notes.pen.length + t.notes.ang.length ? '&#9888;' : ''}</td></tr>`));
-  d.insertAdjacentHTML('beforeend', `<details><summary>Lihat ringkasan hasil baca (${out.trips} perjalanan)</summary><table class="t"><thead><tr><th>Unit</th><th>Tim</th><th>Tanggal</th><th>Lumpsum</th><th>Penginapan</th><th>Angkutan</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></details>`);
+  if (out.komentar) note('w', `<b>${out.komentar} catatan (komentar sel)</b> ditambahkan pada rekap: penggabungan surat dan koreksi tanggal. Periksa sel yang bertanda komentar sebelum dipakai.`);
+  const rowsHtml = units.flatMap(u => u.trips.map(t => `<tr><td>${esc(u.name)}</td><td>${esc(t.names.join(', '))}</td><td>${esc(t.tanggal)}</td><td class="n">${rp(t.lump)}</td><td class="n">${rp(t.pen)}</td><td class="n">${rp(t.ang)}</td><td>${t.notes.date.length + t.notes.pen.length + t.notes.ang.length ? '&#9888;' : ''}</td></tr>`));
+  d.insertAdjacentHTML('beforeend', `<details><summary>Lihat ringkasan hasil (${out.trips} perjalanan)</summary><table class="t"><thead><tr><th>Unit</th><th>Tim</th><th>Tanggal</th><th>Lumpsum</th><th>Penginapan</th><th>Angkutan</th><th></th></tr></thead><tbody>${rowsHtml.join('')}</tbody></table></details>`);
 }
 
 /* ---------- tombol konversi ---------- */
@@ -990,7 +1162,7 @@ $('btnConvert').onclick = async () => {
   for (const [kind, items] of jobs) {
     try {
       if (kind === 'BBM') await convertBbm(items[0]);
-      else { if (!S.cfg || !S.cfg.hasApiKey) throw new Error('ANTHROPIC_API_KEY belum diisi di Script properties (lihat petunjuk pemasangan).'); await convertSppd(items); }
+      else { await convertSppd(items); }
       log(`${kind}: konversi selesai. Menghapus file sementara di Drive...`, 'o');
       const ids = items.map(f => f.tempId).filter(Boolean); await gs('deleteTempFiles', ids);
       items.forEach(f => { f.tempId = null; }); S.files[kind] = S.files[kind].filter(f => !items.includes(f));
@@ -1006,12 +1178,12 @@ function loadCfg() {
   $('cfgStatus').innerHTML = '<span class="chip">Menghubungkan...</span>';
   return gs('getConfig').then(c => {
     S.cfg = c;
-    $('cfgStatus').innerHTML = `<span class="chip ok">Terhubung, folder Drive siap</span> <a href="${esc(c.bbmUrl)}" target="_blank" rel="noopener">folder BBM</a> <a href="${esc(c.sppdUrl)}" target="_blank" rel="noopener">folder SPPD</a> ` + (c.hasApiKey ? '<span class="chip ok">Pembaca SPPD aktif</span>' : '<span class="chip warn">API key SPPD belum dipasang (menu BBM tetap bisa dipakai)</span>');
+    $('cfgStatus').innerHTML = `<span class="chip ok">Terhubung, folder Drive siap</span> <a href="${esc(c.bbmUrl)}" target="_blank" rel="noopener">folder BBM</a> <a href="${esc(c.sppdUrl)}" target="_blank" rel="noopener">folder SPPD</a> ` + '<span class="chip ok">Pembaca SPPD aktif (di browser, tanpa API key)</span>';
   }).catch(e => { S.cfg = null; $('cfgStatus').innerHTML = `<span class="chip err">${esc(e.message)}</span>`; });
 }
-$('saveTok').onclick = () => { const v = $('tok').value.trim(); if (!v) return; localStorage.setItem('lt_token', v); $('tok').value = ''; loadCfg(); };
+$('saveTok').onclick = () => { const v = $('tok').value.trim(); if (!v) return; store.set('lt_token', v); $('tok').value = ''; loadCfg(); };
 $('tok').onkeydown = e => { if (e.key === 'Enter') $('saveTok').click(); };
-if (getTok()) { $('tok').placeholder = 'tersimpan di browser ini (ketik untuk mengganti)'; loadCfg(); } else $('cfgStatus').innerHTML = '<span class="chip warn">Masukkan Kode akses untuk menghubungkan ke Apps Script</span>';
+if (IN_GAS) { const tr = $('tok').closest('.row'); if (tr) tr.classList.add('hide'); loadCfg(); } else if (getTok()) { if (DEFAULT_TOKEN && !store.get('lt_token')) { const tr = $('tok').closest('.row'); if (tr) tr.classList.add('hide'); } $('tok').placeholder = 'tersimpan di browser ini (ketik untuk mengganti)'; loadCfg(); } else $('cfgStatus').innerHTML = '<span class="chip warn">Masukkan Kode akses untuk menghubungkan ke Apps Script</span>';
 render();
 window.__LT_APP = { S, render };
 })();
