@@ -71,10 +71,6 @@
       <div><label for="bulan">Bulan</label><select id="bulan"></select></div>
     </div>
     <div class="hint">Nama file hasil mengikuti periode ini, contoh <code id="exBbm"></code> dan <code id="exSppd"></code>.</div>
-    <div class="row" style="margin-top:12px">
-      <div><label for="tok">Kode akses</label><input type="password" id="tok" autocomplete="off" placeholder="sama dengan APP_TOKEN di Script properties"></div>
-      <div style="align-self:end"><button class="btn ghost" id="saveTok" type="button">Simpan &amp; hubungkan</button></div>
-    </div>
     <div class="status" id="cfgStatus"></div>
   </section>
 
@@ -106,7 +102,7 @@
     <div class="results" id="results"></div>
   </section>
 </main>
-<footer>Kode akses hanya disimpan di browser ini. File yang diupload disimpan sementara di Drive dan dihapus otomatis setelah konversi berhasil. Berkas yang gagal dikonversi dibersihkan otomatis setelah 24 jam.</footer>
+<footer>File yang diupload disimpan sementara di Drive dan dihapus otomatis setelah konversi berhasil. Berkas yang gagal dikonversi dibersihkan otomatis setelah 24 jam.</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
@@ -753,19 +749,15 @@ const S = { menu: 'BBM', files: { BBM: [], SPPD: [] }, cfg: null, busy: false, s
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
 const IN_GAS = !!(window.google && google.script && google.script.run);   // true bila halaman dibuka dari alamat Apps Script (/exec)
 const API_URL = store.get('lt_api') || 'https://script.google.com/macros/s/AKfycbxj_6nMVMfklMTATo5z7Lur1534yqjPSG_6L4sU2ZlV7J-NNE4dd55wsetDx_yc3gJxcg/exec';
-const DEFAULT_TOKEN = 'zfTZFdJudr5Rj-lLKPZEG1bqIbW6WzHE';   // kode akses bawaan (sama dengan TOKEN_AWAL di Code.gs). Kosongkan '' agar pengguna wajib mengetik sendiri.
-const getTok = () => store.get('lt_token') || DEFAULT_TOKEN;
-const showTok = () => { const tr = $('tok').closest('.row'); if (tr) tr.classList.remove('hide'); };
 const gs = async (fn, ...args) => {
-  if (IN_GAS) {   // mode langsung di Apps Script: tanpa kode akses, dilindungi login Google
+  if (IN_GAS) {   // dibuka langsung dari alamat Apps Script
     return new Promise((resolve, reject) => {
       google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error((e && e.message) || String(e)))) [fn](...args);
     });
   }
-  const token = getTok(); if (!token) throw new Error('Isi Kode akses dulu, lalu klik Simpan.');
-  let r; try { r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ fn, args, token }) }); } catch (e) { throw new Error('Tidak bisa menghubungi Apps Script. Cek URL deployment, akses "Anyone", dan koneksi internet.'); }
+  let r; try { r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ fn, args }) }); } catch (e) { throw new Error('Tidak bisa menghubungi Apps Script. Cek URL deployment (API_URL), akses "Anyone", dan koneksi internet.'); }
   let j; try { j = await r.json(); } catch (e) { throw new Error('Balasan server bukan JSON. Pastikan deployment memakai versi terbaru dan akses diatur "Anyone".'); }
-  if (!j.ok) { if (/Token|akses/i.test(j.error)) { store.del('lt_token'); showTok(); } throw new Error(j.error); }
+  if (!j.ok) throw new Error(j.error);
   return j.data;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1181,9 +1173,7 @@ function loadCfg() {
     $('cfgStatus').innerHTML = `<span class="chip ok">Terhubung, folder Drive siap</span> <a href="${esc(c.bbmUrl)}" target="_blank" rel="noopener">folder BBM</a> <a href="${esc(c.sppdUrl)}" target="_blank" rel="noopener">folder SPPD</a> ` + '<span class="chip ok">Pembaca SPPD aktif (di browser, tanpa API key)</span>';
   }).catch(e => { S.cfg = null; $('cfgStatus').innerHTML = `<span class="chip err">${esc(e.message)}</span>`; });
 }
-$('saveTok').onclick = () => { const v = $('tok').value.trim(); if (!v) return; store.set('lt_token', v); $('tok').value = ''; loadCfg(); };
-$('tok').onkeydown = e => { if (e.key === 'Enter') $('saveTok').click(); };
-if (IN_GAS) { const tr = $('tok').closest('.row'); if (tr) tr.classList.add('hide'); loadCfg(); } else if (getTok()) { if (DEFAULT_TOKEN && !store.get('lt_token')) { const tr = $('tok').closest('.row'); if (tr) tr.classList.add('hide'); } $('tok').placeholder = 'tersimpan di browser ini (ketik untuk mengganti)'; loadCfg(); } else $('cfgStatus').innerHTML = '<span class="chip warn">Masukkan Kode akses untuk menghubungkan ke Apps Script</span>';
+loadCfg();
 render();
 window.__LT_APP = { S, render };
 })();
