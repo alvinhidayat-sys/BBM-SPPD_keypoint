@@ -201,8 +201,14 @@
     xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="${dim}"/>`);
     return xml;
   };
-  xl.resetView = function (xml) {
-    return xml.replace(/ topLeftCell="[^"]*"/, '').replace(/<selection [^>]*\/>/, '<selection activeCell="A1" sqref="A1"/>');
+  xl.resetView = function (xml) {   // posisi tampilan kembali ke awal; bila ada panel beku, pane dan selection tetap konsisten
+    xml = xml.replace(/(<sheetView\b[^>]*?) topLeftCell="[^"]*"/, '$1');
+    const pm = xml.match(/<pane\b[^>]*\/>/);
+    if (!pm) return xml.replace(/<selection [^>]*\/>/, '<selection activeCell="A1" sqref="A1"/>');
+    const pane = pm[0], num = k => { const m = pane.match(new RegExp(' ' + k + '="(\\d+)"')); return m ? +m[1] : 0; };
+    const ap = (pane.match(/activePane="(\w+)"/) || [0, 'topLeft'])[1], tl = xl.colL(num('xSplit') + 1) + (num('ySplit') + 1);
+    const pane2 = pane.replace(/ topLeftCell="[^"]*"/, '').replace(/\/>$/, ' topLeftCell="' + tl + '"/>') + '<selection pane="' + ap + '" activeCell="' + tl + '" sqref="' + tl + '"/>';
+    return xml.replace(/<selection [^>]*\/>/g, '').split(pane).join(pane2);
   };
   xl.patchFooter = function (xml, rep) { // rep: [[dari, ke], ...] (teks mentah, di-escape di sini)
     return xml.replace(/(<oddFooter>)([\s\S]*?)(<\/oddFooter>)/, (m, a, b, c) => {
