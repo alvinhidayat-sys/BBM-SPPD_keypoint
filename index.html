@@ -92,7 +92,7 @@
     <h2 id="h2"><span class="num">2</span> Upload berkas</h2>
     <label for="menu">Menu upload</label>
     <select id="menu">
-      <option value="BBM">BBM: Data Transaksi BBM (.xlsx)</option>
+      <option value="BBM">BBM: Data Transaksi BBM (.xlsx, maksimal 10 file)</option>
       <option value="SPPD">SPPD: Laporan Perjalanan Dinas (.pdf)</option>
     </select>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Pilih atau seret berkas ke sini">
@@ -395,7 +395,7 @@
       p1.merges.forEach(m => merges.push(xl.shiftMerge(m, s - 1)));
       for (const kind of ['foto', 'awal', 'akhir']) {
         const path = t.img[kind]; if (!path) continue;
-        const raw = await bbm.getImage(data, path); if (!raw) continue;
+        const raw = await bbm.getImage(t.src || data, path); if (!raw) continue;
         const im = await prepImage(raw), pl = place(kind, im.w, im.h, hts);
         imgN++; const name = 'img' + imgN + '.jpeg';
         zip.file('xl/media/' + name, im.buf, { binary: true, compression: 'STORE' });
@@ -770,6 +770,7 @@ const $ = id => document.getElementById(id);
 const MONTHS = LT.xl.MONTHS, CHUNK = 3 * 1024 * 1024; // 3 MB = kelipatan 256 KB
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const UNITS = LT.sppd.UNIT_ORDER;
+const MAX_BBM = 10;   // batas jumlah file Data Transaksi BBM per konversi
 const MAX_PDF_PAGES = 100;   // batas halaman per file PDF SPPD (dibaca bertahap, 6 halaman per permintaan)
 const S = { menu: 'BBM', files: { BBM: [], SPPD: [] }, cfg: null, busy: false, seq: 1, tab: 'conv', dl: { files: [], loaded: false, loading: false, err: '', busyId: null } };
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
@@ -822,8 +823,8 @@ function unitOptions(sel) {
 }
 function render() {
   $('drop').classList.toggle('hide', false);
-  $('dropTitle').textContent = S.menu === 'BBM' ? 'Seret file Data Transaksi BBM ke sini' : 'Seret file PDF SPPD ke sini';
-  $('dropSub').textContent = S.menu === 'BBM' ? 'format .xlsx (satu file), atau klik untuk memilih' : 'format .pdf (boleh beberapa file), atau klik untuk memilih';
+  $('dropTitle').textContent = S.menu === 'BBM' ? 'Seret file Data Transaksi BBM ke sini (maks. ' + MAX_BBM + ' file)' : 'Seret file PDF SPPD ke sini';
+  $('dropSub').textContent = S.menu === 'BBM' ? 'format .xlsx (boleh beberapa file, maksimal ' + MAX_BBM + '), atau klik untuk memilih' : 'format .pdf (boleh beberapa file), atau klik untuk memilih';
   $('optDupWrap').classList.toggle('hide', S.menu !== 'BBM');
   const list = S.files[S.menu];
   $('fileList').innerHTML = list.map(f => {
@@ -842,8 +843,8 @@ function render() {
   $('convHint').textContent = S.busy ? 'Sedang mengonversi, jangan tutup halaman ini.' : uploading ? 'Menunggu upload selesai...' : ready ? 'Siap dikonversi.' : 'Upload minimal satu berkas dulu. Tombol aktif setelah upload berhasil.';
   $('menu').disabled = S.busy;
 }
-$('menu').onchange = () => { S.menu = $('menu').value; $('picker').accept = S.menu === 'BBM' ? '.xlsx' : '.pdf'; $('picker').multiple = S.menu === 'SPPD'; render(); };
-$('picker').accept = '.xlsx';
+$('menu').onchange = () => { S.menu = $('menu').value; $('picker').accept = S.menu === 'BBM' ? '.xlsx' : '.pdf'; $('picker').multiple = true; render(); };
+$('picker').accept = '.xlsx'; $('picker').multiple = true;
 $('drop').onclick = () => { if (!S.busy) $('picker').click(); };
 $('drop').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('drop').click(); } };
 $('picker').onchange = e => { addFiles(Array.from(e.target.files)); e.target.value = ''; };
@@ -870,10 +871,9 @@ $('fileList').addEventListener('change', e => {
 function addFiles(files) {
   if (S.busy) return;
   const kind = S.menu, ext = kind === 'BBM' ? /\.xlsx$/i : /\.pdf$/i, list = S.files[kind];
-  const ok = files.filter(f => { if (!ext.test(f.name)) { log(`Dilewati (bukan ${kind === 'BBM' ? '.xlsx' : '.pdf'}): ${f.name}`, 'w'); return false; } if (!f.size) { log('Dilewati (kosong): ' + f.name, 'w'); return false; } return true; });
+  const ok = files.filter(f => { if (!ext.test(f.name)) { log(`Dilewati (bukan ${kind === 'BBM' ? '.xlsx' : '.pdf'}${kind === 'BBM' && /\.xls$/i.test(f.name) ? '; format .xls lama tidak didukung, simpan ulang sebagai .xlsx lewat Excel (Save As)' : ''}): ${f.name}`, 'w'); return false; } if (!f.size) { log('Dilewati (kosong): ' + f.name, 'w'); return false; } return true; });
   if (!ok.length) return;
-  if (kind === 'BBM') { while (list.length) removeFile(list[0].id, true); ok.splice(1); }
-  ok.forEach(f => { if (list.some(x => x.name === f.name && x.size === f.size)) return; list.push({ id: S.seq++, kind, file: f, name: f.name, size: f.size, status: 'queue', pct: 0, tempId: null, unit: kind === 'SPPD' ? guessUnit(f.name) : null, err: '' }); });
+  ok.forEach(f => { if (list.some(x => x.name === f.name && x.size === f.size)) return; if (kind === 'BBM' && list.length >= MAX_BBM) { log(`Dilewati (maksimal ${MAX_BBM} file BBM): ${f.name}`, 'w'); return; } list.push({ id: S.seq++, kind, file: f, name: f.name, size: f.size, status: 'queue', pct: 0, tempId: null, unit: kind === 'SPPD' ? guessUnit(f.name) : null, err: '' }); });
   render(); pump();
 }
 async function removeFile(id, silent) {
@@ -937,13 +937,26 @@ function addResult(info, meta) {
 }
 
 /* ---------- konversi BBM ---------- */
-async function convertBbm(item) {
+async function convertBbm(items) {
   const { bulan, tahun } = period(), label = `${MONTHS[bulan - 1]} ${tahun}`;
-  log('BBM: membaca file Data Transaksi BBM...');
-  const data = await LT.bbm.readData(await item.file.arrayBuffer());
-  const inP = data.rows.filter(r => r.trx.y === tahun && r.trx.m === bulan);
-  if (!inP.length) throw new Error(`Tidak ada transaksi pada ${label}. Periksa filter periode (file berisi ${data.rows.length} transaksi).`);
-  if (data.rows.length > inP.length) log(`BBM: ${data.rows.length - inP.length} transaksi di luar ${label} diabaikan.`, 'w');
+  const inP = [], seen = new Set(); let total = 0, kembarKode = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    log(`BBM: membaca file ${i + 1}/${items.length}: ${item.name}...`);
+    let d; try { d = await LT.bbm.readData(await item.file.arrayBuffer()); } catch (e) { throw new Error(`${item.name}: ${e.message}`); }
+    total += d.rows.length;
+    let masuk = 0;
+    d.rows.forEach(r => {
+      if (r.trx.y !== tahun || r.trx.m !== bulan) return;
+      if (seen.has(r.kode)) { kembarKode++; return; }   // kode transaksi yang sama di file lain dipakai sekali saja
+      seen.add(r.kode); r.src = d; inP.push(r); masuk++;
+    });
+    log(`  ${d.rows.length} transaksi terbaca, ${masuk} masuk periode ${label}.`);
+  }
+  if (!inP.length) throw new Error(`Tidak ada transaksi pada ${label}. Periksa filter periode (${items.length} file berisi ${total} transaksi).`);
+  if (total - kembarKode > inP.length) log(`BBM: ${total - kembarKode - inP.length} transaksi di luar ${label} diabaikan.`, 'w');
+  if (kembarKode) note('w', `<b>${kembarKode} transaksi dengan Kode Transaksi sama di beberapa file</b> hanya dimasukkan sekali (file yang lebih dulu dibaca dipakai).`);
+  log(`BBM: total ${inP.length} transaksi periode ${label} dari ${items.length} file.`, 'o');
   const groups = { UP2D: [], PALU: [], GORONTALO: [] }, unknown = [];
   inP.forEach(r => { const k = LT.bbm.classify(r.proj); if (k) groups[k].push(r); else unknown.push(r); });
   if (unknown.length) note('w', `<b>${unknown.length} transaksi tidak dikenali unitnya</b> (Nama Project tidak memuat Manado, Palu/Luwuk, atau Gorontalo) dan tidak dimasukkan: ${esc(Array.from(new Set(unknown.map(r => r.proj))).join('; '))}`);
@@ -959,7 +972,7 @@ async function convertBbm(item) {
     }
     rows = LT.bbm.sortRows(rows);
     log(`BBM: menyusun ${SHOWUNIT[key]} (${rows.length} transaksi)...`);
-    const out = await LT.bbm.build({ rows, data, tpl: LT.xl.b64ToU8(TPL.bbm[key]), bulan, tahun, onProgress: (a, n) => { if (a === n) log(`  gambar & blok ${a}/${n} selesai`); } });
+    const out = await LT.bbm.build({ rows, data: null, tpl: LT.xl.b64ToU8(TPL.bbm[key]), bulan, tahun, onProgress: (a, n) => { if (a === n) log(`  gambar & blok ${a}/${n} selesai`); } });
     if (out.jenisBbmBaru.length) note('w', `<b>Jenis BBM baru</b> belum ada di tabel Ringkasan: ${esc(out.jenisBbmBaru.join(', '))}. Tambahkan barisnya secara manual.`);
     const name = fname('BBM', bulan, tahun, SHOWUNIT[key]);
     log('BBM: menyimpan ke Drive: ' + name);
@@ -1188,7 +1201,7 @@ $('btnConvert').onclick = async () => {
   let failed = 0;
   for (const [kind, items] of jobs) {
     try {
-      if (kind === 'BBM') await convertBbm(items[0]);
+      if (kind === 'BBM') await convertBbm(items);
       else { await convertSppd(items); }
       log(`${kind}: konversi selesai. Menghapus file sementara di Drive...`, 'o');
       const ids = items.map(f => f.tempId).filter(Boolean); await gs('deleteTempFiles', ids);
