@@ -58,16 +58,28 @@
   .rv td{border-bottom:1px solid var(--line);padding:3px 4px;vertical-align:middle} .rv tr.bad td{background:var(--warnbg)}
   .rv input[type=text],.rv input[type=date]{padding:4px 6px;border-radius:6px;font-size:.78rem;width:100%} .rv input.num{text-align:right;width:92px}
   .rv .wn{color:var(--warn);font-size:.74rem;min-width:200px} .rv .btns{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+  .tabs.card{display:flex;gap:8px;padding:8px}
+  .tab{flex:1;border:0;border-radius:10px;padding:11px 14px;font:inherit;font-weight:700;background:#eaf1fb;color:var(--pri2);cursor:pointer;transition:.15s}
+  .tab:hover{background:#dbe8f8} .tab[aria-pressed="true"]{background:var(--pri);color:#fff} .tab:focus-visible{outline:3px solid #9cc6f0;outline-offset:1px}
+  .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px} @media(max-width:640px){.row3{grid-template-columns:1fr}}
+  select:disabled{background:#f1f4f9;color:#8a97ab;cursor:not-allowed}
+  .dlbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+  .res .bar2{height:6px;border-radius:6px;background:#e7edf6;overflow:hidden;margin-top:8px} .res .bar2 i{display:block;height:100%;width:0;background:var(--ok);transition:width .2s}
 </style>
 </head>
 <body>
 <header><div class="in">
   <h1>Konversi Ke Lampiran Tagihan</h1>
-  <p>Upload Data Transaksi BBM dan SPPD, lalu hasil rekap tersimpan otomatis di folder Drive.</p>
+  <p>Upload Data Transaksi BBM dan SPPD, lalu hasil rekap tersimpan otomatis di folder Drive. Berkas hasil bisa diunduh lagi lewat menu Download.</p>
 </div></header>
 
 <main>
-  <section class="card" aria-labelledby="h1">
+  <nav class="card tabs" aria-label="Menu utama">
+    <button type="button" class="tab" id="tabConv" data-tab="conv" aria-pressed="true">Konversi</button>
+    <button type="button" class="tab" id="tabDl" data-tab="dl" aria-pressed="false">Download</button>
+  </nav>
+
+  <section class="card vc" aria-labelledby="h1">
     <h2 id="h1"><span class="num">1</span> Periode tagihan</h2>
     <div class="row">
       <div><label for="tahun">Tahun</label><select id="tahun"></select></div>
@@ -76,7 +88,7 @@
     <div class="status" id="cfgStatus"></div>
   </section>
 
-  <section class="card" aria-labelledby="h2">
+  <section class="card vc" aria-labelledby="h2">
     <h2 id="h2"><span class="num">2</span> Upload berkas</h2>
     <label for="menu">Menu upload</label>
     <select id="menu">
@@ -94,7 +106,7 @@
     <label class="opt hide" id="optDupWrap"><input type="checkbox" id="optDup" checked><span>Kecualikan transaksi BBM yang terdeteksi duplikat (kendaraan, tanggal, volume, dan total sama; yang diinput belakangan dibuang).</span></label>
   </section>
 
-  <section class="card" aria-labelledby="h3">
+  <section class="card vc" aria-labelledby="h3">
     <h2 id="h3"><span class="num">3</span> Konversi</h2>
     <button class="btn big" id="btnConvert" disabled>Konversi Ke Lampiran Tagihan</button>
     <div class="hint" id="convHint">Upload minimal satu berkas dulu. Tombol aktif setelah upload berhasil.</div>
@@ -103,8 +115,20 @@
     <div id="review"></div>
     <div class="results" id="results"></div>
   </section>
+
+  <section class="card hide" id="cardDl" aria-labelledby="hdl">
+    <h2 id="hdl"><span class="num">&#11015;</span> Download berkas hasil konversi</h2>
+    <div class="row3">
+      <div><label for="dlTahun">Tahun</label><select id="dlTahun" disabled></select></div>
+      <div><label for="dlBulan">Bulan</label><select id="dlBulan" disabled></select></div>
+      <div><label for="dlJenis">Jenis Berkas</label><select id="dlJenis" disabled></select></div>
+    </div>
+    <div class="hint" id="dlHint"></div>
+    <div class="results" id="dlList" aria-live="polite"></div>
+    <div class="dlbar"><button type="button" class="btn ghost" id="dlRefresh">Muat ulang data</button><span id="dlCount" class="chip hide"></span></div>
+  </section>
 </main>
-<footer>File yang diupload disimpan sementara di Drive dan dihapus otomatis setelah konversi berhasil. Berkas yang gagal dikonversi dibersihkan otomatis setelah 24 jam.</footer>
+<footer>File yang diupload disimpan sementara di Drive dan dihapus otomatis setelah konversi berhasil. Berkas yang gagal dikonversi dibersihkan otomatis setelah 24 jam. Hasil konversi yang sudah tersimpan bisa diunduh kapan saja lewat menu Download.</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
@@ -747,7 +771,7 @@ const MONTHS = LT.xl.MONTHS, CHUNK = 3 * 1024 * 1024; // 3 MB = kelipatan 256 KB
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const UNITS = LT.sppd.UNIT_ORDER;
 const MAX_PDF_PAGES = 100;   // batas halaman per file PDF SPPD (dibaca bertahap, 6 halaman per permintaan)
-const S = { menu: 'BBM', files: { BBM: [], SPPD: [] }, cfg: null, busy: false, seq: 1 };
+const S = { menu: 'BBM', files: { BBM: [], SPPD: [] }, cfg: null, busy: false, seq: 1, tab: 'conv', dl: { files: [], loaded: false, loading: false, err: '', busyId: null } };
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
 const IN_GAS = !!(window.google && google.script && google.script.run);   // true bila halaman dibuka dari alamat Apps Script (/exec)
 const API_URL = store.get('lt_api') || 'https://script.google.com/macros/s/AKfycbxj_6nMVMfklMTATo5z7Lur1534yqjPSG_6L4sU2ZlV7J-NNE4dd55wsetDx_yc3gJxcg/exec';
@@ -767,6 +791,9 @@ const pad = n => String(n).padStart(2, '0');
 const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
 const rp = n => 'Rp' + Math.round(n).toLocaleString('id-ID');
 const esc = LT.xl.esc;
+/* nama file hasil: JENIS_Bulan_Tahun_Unit.xlsx, mis. SPPD_Juni_2026_UL_Gorontalo.xlsx */
+const slug = s => String(s || '').normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+const fname = (kind, bulan, tahun, unit) => `${kind}_${MONTHS[bulan - 1]}_${tahun}_${slug(unit) || 'Unit'}.xlsx`;
 const period = () => ({ bulan: +$('bulan').value, tahun: +$('tahun').value });
 
 /* ---------- periode ---------- */
@@ -920,7 +947,7 @@ async function convertBbm(item) {
   const groups = { UP2D: [], PALU: [], GORONTALO: [] }, unknown = [];
   inP.forEach(r => { const k = LT.bbm.classify(r.proj); if (k) groups[k].push(r); else unknown.push(r); });
   if (unknown.length) note('w', `<b>${unknown.length} transaksi tidak dikenali unitnya</b> (Nama Project tidak memuat Manado, Palu/Luwuk, atau Gorontalo) dan tidak dimasukkan: ${esc(Array.from(new Set(unknown.map(r => r.proj))).join('; '))}`);
-  const FILEUNIT = { UP2D: 'UP2D_Suluttenggo', PALU: 'UL_Palu_Luwuk', GORONTALO: 'UL_Gorontalo' }, SHOWUNIT = { UP2D: 'UP2D Suluttenggo', PALU: 'UL Palu & Luwuk', GORONTALO: 'UL Gorontalo' };
+  const SHOWUNIT = { UP2D: 'UP2D Suluttenggo', PALU: 'UL Palu & Luwuk', GORONTALO: 'UL Gorontalo' };
   let made = 0;
   for (const key of ['UP2D', 'PALU', 'GORONTALO']) {
     let rows = groups[key]; if (!rows.length) continue;
@@ -934,7 +961,7 @@ async function convertBbm(item) {
     log(`BBM: menyusun ${SHOWUNIT[key]} (${rows.length} transaksi)...`);
     const out = await LT.bbm.build({ rows, data, tpl: LT.xl.b64ToU8(TPL.bbm[key]), bulan, tahun, onProgress: (a, n) => { if (a === n) log(`  gambar & blok ${a}/${n} selesai`); } });
     if (out.jenisBbmBaru.length) note('w', `<b>Jenis BBM baru</b> belum ada di tabel Ringkasan: ${esc(out.jenisBbmBaru.join(', '))}. Tambahkan barisnya secara manual.`);
-    const name = `Rekap_Eviden_BBM_${FILEUNIT[key]}_${MONTHS[bulan - 1]}_${tahun}.xlsx`;
+    const name = fname('BBM', bulan, tahun, SHOWUNIT[key]);
     log('BBM: menyimpan ke Drive: ' + name);
     const info = await saveResult('BBM', name, out.bytes);
     addResult(info, `${out.blok} transaksi, ${out.totalLiter.toLocaleString('id-ID')} liter, ${rp(out.totalRp)}. Disimpan di folder BBM.`); made++;
@@ -1145,7 +1172,7 @@ async function convertSppd(items) {
   if (!units.length) throw new Error('Tidak ada perjalanan dinas yang bisa direkap (cek tanggal berangkat dan nama pada tabel).');
   log('SPPD: menyusun Excel rekap...');
   const out = await LT.sppd.build({ units, tpl: LT.xl.b64ToU8(TPL.sppd), bulan, tahun });
-  const name = `Rekap_SPPD_${MONTHS[bulan - 1]}_${tahun}.xlsx`;
+  const name = fname('SPPD', bulan, tahun, 'Semua Unit');
   log('SPPD: menyimpan ke Drive: ' + name);
   const info = await saveResult('SPPD', name, out.bytes);
   const d = addResult(info, `${out.trips} perjalanan, total ${rp(out.total)} (lumpsum ${rp(out.lump)}, penginapan ${rp(out.pen)}, angkutan ${rp(out.ang)}). Disimpan di folder SPPD.`);
@@ -1169,9 +1196,100 @@ $('btnConvert').onclick = async () => {
       log(`${kind}: file sementara terhapus.`, 'o');
     } catch (e) { failed++; log(`${kind}: GAGAL - ${e.message}`, 'e'); note('e', `<b>${kind} gagal dikonversi.</b> ${esc(e.message)}<br>File upload tetap tersimpan sementara sehingga bisa dicoba lagi.`); }
   }
-  if (!failed) note('o', '<b>Selesai.</b> File hasil ada di folder Drive dan file sementara sudah dihapus.');
+  if (!failed) note('o', 'File Berhasil diKonversi');
+  S.dl.loaded = false; if (S.tab === 'dl') loadFiles();
   S.busy = false; render();
 };
+
+/* ---------- menu Download: berkas hasil konversi di Drive ---------- */
+const JENIS_HAK = 'HAK', DL_CHUNK = 2 * 1024 * 1024;
+const prettyUnit = raw => { if (!raw) return 'Semua unit (format lama)'; const hit = UNITS.find(u => slug(u) === raw); return hit || String(raw).replace(/_/g, ' '); };
+const dlOpt = (el, ph, items, cur) => {
+  el.innerHTML = `<option value="">${esc(ph)}</option>` + items.map(([v, t]) => `<option value="${esc(String(v))}">${esc(t)}</option>`).join('');
+  el.value = items.some(i => String(i[0]) === cur) ? cur : '';
+};
+function showTab(t) {
+  S.tab = t;
+  document.querySelectorAll('.vc').forEach(e => e.classList.toggle('hide', t !== 'conv'));
+  $('cardDl').classList.toggle('hide', t !== 'dl');
+  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === t)));
+  if (t === 'dl' && !S.dl.loaded && !S.dl.loading) loadFiles();
+}
+async function loadFiles() {
+  const D = S.dl; D.loading = true; D.err = ''; renderDl();
+  try { D.files = (await gs('listFiles')) || []; D.loaded = true; }
+  catch (e) { D.loaded = false; D.err = e.message + (/tidak dikenal|not a function|is not defined/i.test(e.message) ? ' Pastikan Code.gs versi terbaru sudah di-deploy (New version).' : ''); }
+  D.loading = false; renderDl();
+}
+function renderDl() {
+  const D = S.dl, cur = { y: $('dlTahun').value, m: $('dlBulan').value, k: $('dlJenis').value };
+  const years = Array.from(new Set(D.files.map(f => f.year))).sort((a, b) => b - a);
+  dlOpt($('dlTahun'), D.loading ? 'Memuat...' : years.length ? 'Pilih tahun' : 'Belum ada data', years.map(y => [y, y]), cur.y);
+  $('dlTahun').disabled = !years.length;
+  const y = $('dlTahun').value, inY = D.files.filter(f => String(f.year) === y);
+  const months = Array.from(new Set(inY.map(f => f.month))).sort((a, b) => b - a);
+  dlOpt($('dlBulan'), y ? 'Pilih bulan' : 'Pilih tahun dulu', months.map(m => [m, MONTHS[m - 1]]), cur.m);
+  $('dlBulan').disabled = !y;
+  const m = $('dlBulan').value, inM = inY.filter(f => String(f.month) === m);
+  const kinds = [];
+  if (inM.some(f => f.kind === 'BBM')) kinds.push(['BBM', 'BBM']);
+  if (inM.some(f => f.kind === 'SPPD')) kinds.push(['SPPD', 'SPPD']);
+  if (m) kinds.push([JENIS_HAK, 'Hak Normatif (Dalam Tahap Pengembangan)']);
+  dlOpt($('dlJenis'), m ? 'Pilih jenis berkas' : 'Pilih bulan dulu', kinds, cur.k);
+  $('dlJenis').disabled = !m;
+  const k = $('dlJenis').value, list = $('dlList'), hint = $('dlHint'), cnt = $('dlCount');
+  cnt.classList.toggle('hide', !D.loaded); cnt.textContent = D.files.length + ' berkas di database';
+  $('dlRefresh').disabled = D.loading;
+  list.innerHTML = '';
+  if (D.loading) { hint.textContent = 'Memuat daftar berkas dari Drive...'; return; }
+  if (D.err) { hint.innerHTML = `<span class="chip err">${esc(D.err)}</span>`; return; }
+  if (!D.files.length) { hint.textContent = 'Belum ada berkas hasil konversi di database. Lakukan konversi dulu di menu Konversi.'; return; }
+  if (!k) { hint.textContent = 'Pilih Tahun, lalu Bulan, lalu Jenis Berkas untuk menampilkan berkas yang bisa diunduh.'; return; }
+  if (k === JENIS_HAK) { hint.innerHTML = '<div class="note w">Hak Normatif masih dalam tahap pengembangan. Berkas belum tersedia.</div>'; return; }
+  const rank = u => { const i = UNITS.indexOf(prettyUnit(u)); return i < 0 ? 99 : i; };
+  const items = inM.filter(f => f.kind === k).sort((a, b) => rank(a.unit) - rank(b.unit) || a.name.localeCompare(b.name));
+  hint.textContent = `${items.length} berkas ${k} periode ${MONTHS[m - 1]} ${y}. Klik tombol unduh di sebelah kanan.`;
+  items.forEach(f => {
+    const d = document.createElement('div'); d.className = 'res'; d.dataset.id = f.id;
+    const when = f.updated ? new Date(f.updated).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    d.innerHTML = `<div class="top"><div class="info"><div class="nm">${esc(f.name)}</div><div class="m">${esc(prettyUnit(f.unit))} &middot; ${fmtSize(f.size)}${when ? ' &middot; diperbarui ' + esc(when) : ''}</div><div class="bar2 hide"><i></i></div></div><button type="button" class="dl" data-dl="${esc(f.id)}" title="Download ${esc(f.name)}" aria-label="Download ${esc(f.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg></button></div>`;
+    list.appendChild(d);
+  });
+}
+async function downloadFromDrive(f, card) {
+  const D = S.dl; if (D.busyId) return;
+  D.busyId = f.id;
+  const m = card.querySelector('.m'), orig = m.innerHTML, bar = card.querySelector('.bar2'), fill = bar.querySelector('i');
+  card.querySelectorAll('.dl').forEach(b => b.disabled = true); bar.classList.remove('hide'); fill.style.width = '0%';
+  try {
+    const parts = []; let off = 0, total = f.size || 0;
+    for (;;) {
+      let r = null;
+      for (let t = 0; t < 3; t++) { try { r = await gs('downloadChunk', f.id, off, DL_CHUNK); break; } catch (e) { if (t === 2) throw e; await sleep(1500 * (t + 1)); } }
+      parts.push(LT.xl.b64ToU8(r.b64)); off = r.next; total = r.total;
+      const pct = total ? Math.min(100, Math.round(off / total * 100)) : 100;
+      m.textContent = `Mengunduh ${pct}%...`; fill.style.width = pct + '%';
+      if (r.done || off >= total) break;
+    }
+    downloadBytes(f.name, new Blob(parts));
+    m.textContent = 'Unduhan dimulai. Cek folder Download di perangkat Anda.';
+    await sleep(2500);
+  } catch (e) {
+    m.innerHTML = `<span style="color:var(--err)">Gagal mengunduh: ${esc(e.message)}</span>`; await sleep(4000);
+  } finally {
+    m.innerHTML = orig; bar.classList.add('hide'); card.querySelectorAll('.dl').forEach(b => b.disabled = false); D.busyId = null;
+  }
+}
+document.querySelectorAll('.tab').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+$('dlTahun').onchange = () => { $('dlBulan').value = ''; $('dlJenis').value = ''; renderDl(); };
+$('dlBulan').onchange = () => { $('dlJenis').value = ''; renderDl(); };
+$('dlJenis').onchange = renderDl;
+$('dlRefresh').onclick = () => { if (!S.dl.loading) loadFiles(); };
+$('dlList').addEventListener('click', e => {
+  const b = e.target.closest('[data-dl]'); if (!b) return;
+  const f = S.dl.files.find(x => x.id === b.dataset.dl); if (f) downloadFromDrive(f, b.closest('.res'));
+});
+renderDl();
 
 /* ---------- konfigurasi ---------- */
 function loadCfg() {
